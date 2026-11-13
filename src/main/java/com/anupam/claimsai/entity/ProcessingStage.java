@@ -1,0 +1,6 @@
+package com.anupam.claimsai.entity;
+
+public enum ProcessingStage {
+    QUALITY_CHECK, IMAGE_ANALYSIS, DOC_CLASSIFY, TEXT_EXTRACT, FIELD_EXTRACT, VALIDATION,
+    FRAUD_CHECK, REPORT_GENERATION, CLAIM_SYSTEM_PUSH
+}

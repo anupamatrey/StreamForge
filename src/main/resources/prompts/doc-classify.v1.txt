@@ -1,0 +1,10 @@
+Classify the insurance document below.
+
+Allowed doc_type values: POLICE_REPORT, REPAIR_ESTIMATE, INVOICE, DRIVER_LICENSE, REGISTRATION, OTHER, UNKNOWN.
+Use UNKNOWN when the text is too short or unclear to decide, and OTHER for a clear document of a different kind.
+
+<document>
+{{text}}
+</document>
+
+Return JSON: {"doc_type": "<allowed value>", "confidence": <number 0..1>}

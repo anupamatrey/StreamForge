@@ -7,7 +7,7 @@
     "database.hostname": "host.docker.internal",
     "database.port": "5432",
     "database.user": "debezium_user",
-    "database.password": "REPLACE_WITH_YOUR_PASSWORD",
+    "database.password": "REPLACE_ME",
     "database.dbname": "cdc_demo",
     "topic.prefix": "localserver",
     "plugin.name": "pgoutput",

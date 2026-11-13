@@ -6,8 +6,8 @@ import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 import org.springframework.kafka.annotation.EnableKafka;
 
 @EnableKafka
-@SpringBootApplication
-@ConfigurationPropertiesScan
+@SpringBootApplication(scanBasePackages = {"com.anupam.streamforge", "com.anupam.claimsai"})
+@ConfigurationPropertiesScan(basePackages = {"com.anupam.streamforge", "com.anupam.claimsai"})
 public class StreamForgeApplication {
 
     public static void main(String[] args) {

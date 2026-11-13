@@ -1,0 +1,6 @@
+package com.anupam.claimsai.entity;
+
+public enum ShotType {
+    FRONT, REAR, LEFT, RIGHT, FRONT_LEFT, FRONT_RIGHT, REAR_LEFT, REAR_RIGHT,
+    CLOSEUP_DAMAGE, VIN, ODOMETER, PLATE, INTERIOR, SCENE, OTHER
+}

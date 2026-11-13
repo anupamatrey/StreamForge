@@ -1,0 +1,319 @@
+=====================================================================
+ AI AUTO CLAIMS PROCESSING - HOW TO TEST THE WHOLE FLOW WITH POSTMAN
+=====================================================================
+
+This walks through the full claim lifecycle end to end:
+  create claim -> upload files -> pipeline auto-processes ->
+  findings/documents appear -> report is generated -> adjuster
+  reviews/corrects -> approve report -> outbox sends it out.
+
+Base URL: http://localhost:8081
+Swagger UI (optional, for exploring the same API visually):
+  http://localhost:8081/swagger-ui/index.html
+
+
+---------------------------------------------------------------------
+STEP 0: Start the application
+---------------------------------------------------------------------
+
+Open PowerShell in the project root and run:
+
+  $env:SPRING_PROFILES_ACTIVE="stub"
+  $env:CLAIMS_DB_URL="jdbc:postgresql://localhost:5432/postgres"
+  $env:CLAIMS_DB_USER="postgres"
+  $env:CLAIMS_DB_PASSWORD="admin"
+  .\gradlew.bat bootRun
+
+Notes:
+  - profile "stub" uses deterministic fake AI results (no API key
+    needed) - best for a quick functional test of the whole flow.
+  - To use a real LLM instead, switch to profile "openrouter" and
+    set OPENROUTER_API_KEY (direct OpenRouter) or set
+    AI_GATEWAY_PROVIDER=portkey + PORTKEY_API_KEY (+ optionally
+    PORTKEY_CONFIG_ID / PORTKEY_MODEL) to route through Portkey.
+  - Wait for the log line "Started StreamForgeApplication" and
+    confirm port 8081 is up before moving on.
+
+In Postman: create a new Collection called "Claims AI" and a
+Collection Variable:
+  baseUrl = http://localhost:8081/api/v1
+  claimId = (leave empty, you will fill it in Step 1)
+  reportId = (leave empty, you will fill it in Step 5)
+
+
+---------------------------------------------------------------------
+STEP 1: Create a claim
+---------------------------------------------------------------------
+
+POST {{baseUrl}}/claims
+Headers: Content-Type: application/json
+Body (raw JSON):
+{
+  "policyNumber": "POL-100234",
+  "lossDate": "2026-10-20T14:30:00Z",
+  "lossLocation": "123 Main St, Austin, TX",
+  "lossDescription": "Rear-ended at a stop light, rear bumper and trunk damaged",
+  "reportedBy": "John Customer"
+}
+
+Expected: 201 Created, body includes "id" and "status": "NEW" (or
+whatever the initial status is in the DDL).
+
+Postman tip: in the Tests tab of this request, add:
+  pm.collectionVariables.set("claimId", pm.response.json().id);
+so claimId is captured automatically for later requests.
+
+
+---------------------------------------------------------------------
+STEP 2: Upload files (photos + documents)
+---------------------------------------------------------------------
+
+POST {{baseUrl}}/claims/{{claimId}}/files
+Body type: form-data (NOT raw JSON)
+Key: files        Type: File       Value: pick a vehicle-damage.jpg
+Key: files        Type: File       Value: pick a police_report.pdf
+(repeat the "files" key for each file - multiple files allowed)
+Optional text field:
+Key: uploadedBy   Type: Text       Value: John Customer
+
+Expected: 201 Created, body lists each file with an assigned
+file_kind (IMAGE/DOCUMENT) and status "UPLOADED" (or "REJECTED"
+with a reason if it's a duplicate hash or unsupported type).
+
+Stub-profile tips for predictable results (filenames are matched,
+case-insensitive, against these keywords - see Phase 3/4 README
+section for the full list):
+  - Image file name containing "vin"      -> VIN gets read
+  - Image file name containing "badvin"   -> invalid VIN -> NEEDS_REVIEW
+  - Image file name containing "lowconf"  -> low confidence -> NEEDS_REVIEW
+  - Image file name containing "nodamage" -> no damage findings
+  - Document text containing lines like:
+        Report Number: PR-12345
+        Date of Loss: 2026-10-20
+    gets those fields extracted. A value containing "?" => low
+    confidence -> creates a review_task.
+
+
+---------------------------------------------------------------------
+STEP 3: Watch the pipeline process the files
+---------------------------------------------------------------------
+
+Processing is asynchronous. Poll these a few times (every 2-3
+seconds) until every file reaches a terminal status:
+
+GET {{baseUrl}}/claims/{{claimId}}/files
+  -> each file's "status" should become PROCESSED, REJECTED, or
+     NEEDS_REVIEW (not stuck on UPLOADED/PROCESSING).
+
+GET {{baseUrl}}/claims/{{claimId}}/timeline
+  -> full processing_run history (stage, model, status) - useful to
+     see each AI step as it runs.
+
+If you want to force a re-run (e.g. after fixing something):
+POST {{baseUrl}}/claims/{{claimId}}/process
+  -> 202 Accepted, re-queues UPLOADED/FAILED files.
+
+
+---------------------------------------------------------------------
+STEP 4: Check what the AI found
+---------------------------------------------------------------------
+
+GET {{baseUrl}}/claims/{{claimId}}/findings
+  -> damage findings per image (part, damage_type, severity,
+     confidence, bounding box).
+
+GET {{baseUrl}}/claims/{{claimId}}/documents
+  -> each document's classified doc_type plus its extracted_field
+     rows (name, value, confidence).
+
+GET {{baseUrl}}/claims/{{claimId}}/fraud-signals
+  -> populated once the claim finalizes (Step 5), empty before that.
+
+
+---------------------------------------------------------------------
+STEP 5: Claim finalizes automatically -> report is generated
+---------------------------------------------------------------------
+
+Once every file is terminal (or after the configured sweep timeout,
+default 60s), the backend automatically runs fraud rules + the
+consistency check + cost estimate and creates a claim_report plus a
+REPORT_APPROVAL review_task. Poll:
+
+GET {{baseUrl}}/claims/{{claimId}}/reports
+  -> expect one report with "status": "PENDING_REVIEW". Copy its
+     "id" into the Postman variable reportId.
+
+GET {{baseUrl}}/reports/{{reportId}}
+  -> full report: narrative, overallConfidence, triageCategory,
+     estimatedCostMin/Max, totalLossLikely.
+
+
+---------------------------------------------------------------------
+STEP 6 (optional): Adjuster reviews/corrects a finding or field
+---------------------------------------------------------------------
+
+Get a finding id or field id first from Step 4's responses, then:
+
+POST {{baseUrl}}/findings/{findingId}/review
+Body:
+{
+  "action": "CONFIRM",
+  "adjusterId": "adjuster-1",
+  "comment": "Looks right"
+}
+
+Or to correct it:
+{
+  "action": "CORRECT",
+  "adjusterId": "adjuster-1",
+  "correctedValue": { "part": "rear_bumper", "damageType": "dent", "severity": "moderate" },
+  "comment": "Adjusted severity down"
+}
+
+Same pattern for a field:
+POST {{baseUrl}}/fields/{fieldId}/review
+{
+  "action": "CORRECT",
+  "adjusterId": "adjuster-1",
+  "correctedValue": { "value": "PR-99999" }
+}
+
+action must be one of: CONFIRM, CORRECT, REJECT
+(Note: REJECT on a /fields/ review only records feedback; the DDL's
+field review status has no REJECTED value, so the field's own status
+is unchanged.)
+
+Expected: 204 No Content for all of these.
+
+
+---------------------------------------------------------------------
+STEP 7: Check / complete review tasks
+---------------------------------------------------------------------
+
+GET {{baseUrl}}/review-tasks?status=OPEN
+  -> lists all open review tasks across claims, including the
+     REPORT_APPROVAL one created in Step 5.
+
+To manually close a task without approving the report (e.g. a
+NEEDS_REVIEW task you've already handled another way):
+POST {{baseUrl}}/review-tasks/{taskId}/complete
+Body (optional):
+{ "assignedTo": "adjuster-1" }
+
+
+---------------------------------------------------------------------
+STEP 8: Approve the report
+---------------------------------------------------------------------
+
+POST {{baseUrl}}/reports/{{reportId}}/approve
+
+Expected: 200 OK, report "status" becomes "APPROVED". This also:
+  - completes the REPORT_APPROVAL review_task
+  - moves the claim to status REPORT_READY
+  - writes an outbox_event in the same transaction
+
+Calling this twice is safe (idempotent) - the second call is a
+no-op and returns the same approved report.
+
+
+---------------------------------------------------------------------
+STEP 9: Confirm the outbox worker sent it out
+---------------------------------------------------------------------
+
+The scheduled OutboxWorker runs automatically (default every 5s)
+and calls the (mock, by default) external claim system. Poll:
+
+GET {{baseUrl}}/claims/{{claimId}}
+  -> "status" should become SENT_TO_CLAIM_SYSTEM (or similar
+     terminal "sent" status) and "externalClaimId" should be
+     populated.
+
+GET {{baseUrl}}/claims/{{claimId}}/timeline
+  -> you can also see the outbox send attempt reflected here if it
+     writes a processing_run, otherwise check the application log
+     for "OutboxWorker" lines.
+
+If using the real Portkey/OpenRouter profile, also check the
+Portkey dashboard's Logs tab (or OpenRouter's Activity page) to
+confirm each AI call for this claim actually reached the gateway.
+
+
+---------------------------------------------------------------------
+OTHER USEFUL REQUESTS
+---------------------------------------------------------------------
+
+GET {{baseUrl}}/claims?status=NEW&page=0&size=20
+  -> paginated list of claims, optionally filtered by status.
+
+PATCH {{baseUrl}}/claims/{{claimId}}
+Body: { "lossDescription": "Updated description" }
+  -> partial update of editable claim fields.
+
+GET {{baseUrl}}/files/{fileId}
+  -> metadata for a single uploaded file.
+
+GET {{baseUrl}}/files/{fileId}/content
+  -> streams the raw file bytes (set Postman to "Send and Download"
+     to save it locally).
+
+
+---------------------------------------------------------------------
+TROUBLESHOOTING
+---------------------------------------------------------------------
+
+- 404 on any {id} route: double check you copied the UUID exactly
+  (no extra quotes/spaces) from the previous response.
+- Files stuck on UPLOADED/PROCESSING for a long time: check the app
+  log for AI_EXTERNAL errors; in "stub" profile this should never
+  happen - it means the app didn't pick up the file from the queue.
+- No report after all files are terminal: wait for the sweep
+  interval (default 60s) or call POST /claims/{{claimId}}/process
+  again, then re-check GET /claims/{{claimId}}/reports.
+- 409 Conflict on /reports/{id}/approve: the report isn't in
+  PENDING_REVIEW yet (check its current status first).
+- 400 Bad Request on a /review endpoint: adjusterId is required
+  (@NotBlank) - make sure it's included in the body.
+
+
+Yes. Base URL is http://localhost:8081 (server port from application.yml). Create a Postman environment with baseUrl, claimId, and reportId.
+1. Create claim: POST {{baseUrl}}/api/v1/claims
+•
+Body: raw JSON.
+{ "policyNumber": "POL-123", "lossDate": "2026-11-01T10:00:00Z", "lossLocation": "Dallas, TX", "lossDescription": "Rear-ended at a light", "reportedBy": "John" }
+•
+In the Tests tab, add pm.environment.set("claimId", pm.response.json().id) to save the ID.
+2. Upload files: POST {{baseUrl}}/api/v1/claims/{{claimId}}/files
+•
+Body: form-data. Add a key named files and change its type to File. Select an image or PDF. You can add the files key multiple times.
+•
+Optionally add a text key uploadedBy.
+•
+Don't set the Content-Type header manually.
+•
+Expect 201. Check that results[].accepted is true.
+3. Poll the status. Send these repeatedly until files are PROCESSED or NEEDS_REVIEW and the claim is PENDING_REVIEW:
+•
+GET {{baseUrl}}/api/v1/claims/{{claimId}}/files
+•
+GET {{baseUrl}}/api/v1/claims/{{claimId}}
+•
+GET {{baseUrl}}/api/v1/claims/{{claimId}}/timeline
+4. View results:
+•
+GET .../claims/{{claimId}}/findings
+•
+GET .../claims/{{claimId}}/documents
+•
+GET .../claims/{{claimId}}/fraud-signals
+•
+GET .../claims/{{claimId}}/reports
+5. Review:
+•
+GET {{baseUrl}}/api/v1/review-tasks
+•
+POST {{baseUrl}}/api/v1/findings/{id}/review with body { "action": "CONFIRM", "adjusterId": "adj1" }
+•
+POST {{baseUrl}}/api/v1/reports/{reportId}/approve
+You can also import the whole API into Postman. Use Import → Link with http://localhost:8081/v3/api-docs. This works only if springdoc is enabled, and I haven't confirmed that it is.
+Before testing, check the active profile. The default stub profile returns fake data. For real analysis, set SPRING_PROFILES_ACTIVE=openrouter and the API key.
+I can generate a ready-to-import Postman collection file with all of these requests if you want.

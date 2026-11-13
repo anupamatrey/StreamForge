@@ -1,4 +1,7 @@
 spring:
+  profiles:
+    # Stub AI is the default until the OpenRouter implementation lands; set SPRING_PROFILES_ACTIVE to override.
+    default: stub
   config:
     # Loads .env from the working directory (project root); real env vars still take precedence.
     import: optional:file:./.env[.properties]
@@ -9,6 +12,30 @@ spring:
     uris: http://localhost:9200
     username: elastic
     password: changeme
+
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 100MB
+
+  # Claims database (your local Postgres; override via CLAIMS_DB_*). Schema comes from Flyway V1__init.sql.
+  datasource:
+    url: ${CLAIMS_DB_URL:jdbc:postgresql://localhost:5432/postgres}
+    username: ${CLAIMS_DB_USER:postgres}
+    password: ${CLAIMS_DB_PASSWORD:admin1234}
+
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        default_schema: claims
+
+  flyway:
+    schemas: claims
+    default-schema: claims
+    create-schemas: true
 
   kafka:
     bootstrap-servers: localhost:9092
@@ -54,3 +81,71 @@ logging:
   level:
     org.springframework.kafka: DEBUG
     org.apache.kafka.clients.consumer: INFO
+
+claims:
+  storage:
+    root-path: ${CLAIMS_STORAGE_ROOT:./data/claims-files}
+  cors:
+    allowed-origins: ${CLAIMS_CORS_ORIGINS:http://localhost:3000,http://localhost:5173}
+
+  pipeline:
+    core-pool-size: ${CLAIMS_PIPELINE_CORE_THREADS:2}
+    max-pool-size: ${CLAIMS_PIPELINE_MAX_THREADS:4}
+    queue-capacity: ${CLAIMS_PIPELINE_QUEUE_CAPACITY:100}
+  image:
+    min-width: 640
+    min-height: 480
+    blur-threshold: 100
+    min-brightness: 40
+    max-brightness: 215
+    low-confidence-threshold: 0.6
+  ai:
+    # Used only when the stub profile is NOT active (SPRING_PROFILES_ACTIVE=openrouter).
+    # "openrouter" (default) calls OpenRouter directly; "portkey" routes through Portkey's gateway instead.
+    gateway: ${CLAIMS_AI_GATEWAY:openrouter}
+    # Left blank, defaults to the right URL for the chosen gateway (openrouter.ai or api.portkey.ai).
+    base-url: ${OPENROUTER_BASE_URL:}
+    api-key: ${OPENROUTER_API_KEY:}
+    # Only used when gateway=portkey.
+    portkey-api-key: ${PORTKEY_API_KEY:}
+    # Override the shared Portkey config for claims; leave empty to route directly using @integration/model.
+    portkey-config-id: ${CLAIMS_AI_PORTKEY_CONFIG_ID:${PORTKEY_CONFIG_ID:}}
+    # Comma-separated, tried in order (fallback list). Must be vision-capable models.
+    # When gateway=portkey and PORTKEY_MODEL is set (e.g. @integration-slug/provider/model), it is used unless
+    # OPENROUTER_MODELS is also set.
+    models: ${OPENROUTER_MODELS:${PORTKEY_MODEL:google/gemini-2.0-flash-001,openai/gpt-4o-mini}}
+    # Set false to forbid any call to an external AI provider; items then go to NEEDS_REVIEW.
+    external-enabled: ${CLAIMS_AI_EXTERNAL_ENABLED:true}
+    connect-timeout-seconds: 10
+    request-timeout-seconds: ${CLAIMS_AI_TIMEOUT_SECONDS:60}
+    max-attempts: 3
+    backoff-millis: 1000
+    max-tokens: ${CLAIMS_AI_MAX_TOKENS:2000}
+    # Optional: true or false. Unset leaves the model/provider default unchanged.
+    reasoning-enabled: ${CLAIMS_AI_REASONING_ENABLED:}
+    temperature: 0
+    max-input-chars: 30000
+    max-image-dimension: 1600
+  document:
+    tessdata-path: ${CLAIMS_TESSDATA_PATH:}
+    ocr-language: ${CLAIMS_OCR_LANGUAGE:eng}
+    ocr-max-pages: 10
+    ocr-dpi: 200
+    min-text-length: 20
+    low-confidence-threshold: 0.7
+  report:
+    # Fraud rule thresholds and claim-level triage scoring.
+    exam-date-mismatch-days: 3
+    duplicate-hash-distance: 5
+    location-mismatch-km: 50
+    fraud-review-score-threshold: 0.8
+    low-confidence-threshold: 0.7
+    # Safety-net sweep: catches claims whose files are all terminal but finalization was missed.
+    sweep-interval-seconds: ${CLAIMS_REPORT_SWEEP_SECONDS:60}
+  outbox:
+    poll-interval-ms: ${CLAIMS_OUTBOX_POLL_MS:5000}
+    batch-size: 20
+    max-attempts: 5
+    backoff-millis: 2000
+    # Leave empty to use the mock claim system client (logs only, always succeeds).
+    claim-system-url: ${CLAIMS_SYSTEM_URL:}

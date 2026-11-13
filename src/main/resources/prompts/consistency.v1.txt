@@ -1,0 +1,16 @@
+Review the auto insurance claim facts below for contradictions between the customer's story, the AI damage
+findings and the extracted document fields. Only report genuine inconsistencies, not stylistic differences.
+
+Loss description: {{loss_description}}
+Vehicle: {{vehicle_summary}}
+Damage findings: {{damage_summary}}
+Document fields: {{document_fields}}
+
+For each inconsistency found return:
+- category: a short label such as STORY_MISMATCH, VIN_MISMATCH, DATE_MISMATCH, COST_MISMATCH
+- description: one sentence explaining the mismatch
+- confidence: number 0..1 for how certain you are
+
+Return an empty array if nothing is inconsistent. Never invent facts that are not present above.
+
+Return JSON: {"findings": [ {"category": "...", "description": "...", "confidence": 0.0} ]}

@@ -1,0 +1,4 @@
+claims:
+  demo:
+    enabled: true
+    callback-secret: ${CLAIMS_DEMO_CALLBACK_SECRET:dev-demo-secret}

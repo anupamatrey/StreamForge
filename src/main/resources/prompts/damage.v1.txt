@@ -1,0 +1,15 @@
+Find visible damage on the vehicle in this photo. The photo was classified as: {{shot_type}}.
+
+For each distinct damaged area return:
+- part: snake_case vehicle part, e.g. front_bumper, hood, left_door, right_fender, rear_bumper, trunk, windshield, left_headlight, wheel, roof
+- zone: one of front, rear, left, right, top, interior, or null
+- damage_type: one of DENT, SCRATCH, CRACK, SHATTER, BROKEN, MISSING, DEFORMED, PAINT_DAMAGE, OTHER
+- severity: one of MINOR, MODERATE, SEVERE, TOTAL
+- confidence: number 0..1 for how sure you are this damage is real and correctly described
+- bbox: {"x","y","w","h"} as fractions of image width/height (0..1, x,y is the top-left corner), or null if unsure
+- description: one short factual sentence
+- pre_existing_suspected: true only if it looks old (rust, faded edges, dirt in the damage), otherwise false
+
+If there is no visible damage return an empty array. Do not estimate costs.
+
+Return JSON: {"findings": [ { ... } ]}

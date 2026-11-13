@@ -1,0 +1,10 @@
+Read the vehicle identifiers visible in this photo. The photo was classified as: {{shot_type}}.
+
+- vin: the 17-character Vehicle Identification Number exactly as printed (letters I, O, Q never appear in a VIN), or null
+- plate_number: the license plate text, or null
+- odometer_km: the odometer reading as an integer in kilometres (convert miles x 1.609 if the unit is miles), or null
+- confidence: number 0..1 for how legible and certain your reading is
+
+Do not guess characters that are unreadable; use null instead.
+
+Return JSON: {"vin": null, "plate_number": null, "odometer_km": null, "confidence": 0.0}

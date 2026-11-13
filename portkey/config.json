@@ -5,11 +5,11 @@
   "cache": { "mode": "simple", "max_age": 300 },
   "targets": [
     {
-      "provider": "@REPLACE_WITH_OPENROUTER_PROVIDER_SLUG",
+      "provider": "@openrouter-integration",
       "override_params": { "model": "nvidia/nemotron-3.5-lightning:free" }
     },
     {
-      "provider": "@REPLACE_WITH_OPENROUTER_PROVIDER_SLUG",
+      "provider": "@openrouter-integration",
       "override_params": { "model": "google/gemma-4-31b-it:free" },
       "request_timeout": 60000
     }

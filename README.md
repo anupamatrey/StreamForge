@@ -567,3 +567,59 @@ Possible next steps:
 - [Spring for Apache Kafka](https://docs.spring.io/spring-kafka/reference/)
 - [Elasticsearch documentation](https://www.elastic.co/docs/)
 - [PostgreSQL logical replication documentation](https://www.postgresql.org/docs/current/logical-replication.html)
+
+## Claims AI backend (com.anupam.claimsai)
+
+- Uses your local Postgres via `CLAIMS_DB_URL/USER/PASSWORD` (defaults: localhost:5432/postgres); tables go in schema `claims`.
+- Flyway applies `V1__init.sql` into schema `claims`; Hibernate runs with `ddl-auto=validate`.
+- Verify the schema/entity mapping (needs Docker): `./gradlew test --tests 'com.anupam.claimsai.*'`
+
+
+### Phase 2: claims + file upload API
+
+- Run: `./gradlew bootRun` (port 8081). Swagger UI: http://localhost:8081/swagger-ui/index.html
+- `POST /api/v1/claims`, `GET/PATCH /api/v1/claims/{id}`, `POST /api/v1/claims/{id}/files` (multipart field `files`), `GET /api/v1/files/{id}[/content]`.
+- Files are stored under `CLAIMS_STORAGE_ROOT` (default `./data/claims-files`); only the key is stored in the DB. CORS origins: `CLAIMS_CORS_ORIGINS`.
+- Duplicates (same SHA-256 per claim) and unsupported types are reported per file as rejected in the upload response.
+
+
+### Phase 3: image stage
+
+- Uploaded images are queued (bounded in-memory pool, `claims.pipeline.*`) and processed asynchronously: decode, quality (resolution, Laplacian blur, brightness), EXIF, dHash, then AI shot type / damage / VIN-plate-odometer reading, saved to `image_analysis` and `damage_finding`.
+- Poor images become `REJECTED` with a reason; invalid VIN check digit or low confidence becomes `NEEDS_REVIEW` plus a `review_task`. Every step writes a `processing_run` row.
+- AI uses the `stub` Spring profile by default (deterministic, no API key). Stub hints via file name: `vin`, `odometer`, `plate`, `badvin`, `lowconf`, `nodamage`.
+- `POST /api/v1/claims/{id}/process` re-queues UPLOADED/FAILED images. Thresholds: `claims.image.*`.
+- `POST /api/v1/files/{fileId}/retry` retries a stored FAILED file or a NEEDS_REVIEW file whose reason is a technical AI failure (image analysis, document classification, or field extraction). It returns 202 with `claimId` and `queuedFiles: 1`; non-eligible files and sent/closed claims return 409, missing files return 404, and a full queue returns 503. Validation and low-confidence reviews still require an adjuster. For safety, retries are also blocked when a report is already approved or sent, because its outbox delivery may be in flight.
+- Retry reserves the file under a database lock, clears prior file results and supersedes draft/pending reports before queuing. Processing runs remain as history; when the worker starts, prior technical-failure review tasks are completed and any new failure creates its own task. A new report is generated after processing settles. Review feedback retains its original values, but references to replaced findings or fields are cleared by the database. If the queue is full the file becomes FAILED and can be retried again; its prior results remain invalidated.
+
+
+### Phase 4: document stage
+
+- Documents (PDF, docx/doc, txt) are queued like images. Text comes from PDFBox (PDF), POI (docx) or Tika; Tess4J OCR runs only for PDFs with no text layer and only when `CLAIMS_TESSDATA_PATH` points at a tessdata folder (needs the Tesseract native library); otherwise the file goes to `NEEDS_REVIEW`.
+- Then: AI classification (`DocumentClassifier`), AI field extraction (`FieldExtractor`), and code validation (date/amount/VIN normalization, required fields per type in `DocumentFields`). Results go to `document_extraction` and `extracted_field`; low-confidence, invalid or missing fields create `review_task` rows.
+- Stub profile reads `Label: value` lines (e.g. `Report Number: PR-1`); a value containing `?` gets low confidence. Settings: `claims.document.*`.
+
+
+### Phase 5: real OpenRouter AI implementation
+
+- The `stub` profile stays the default (`spring.profiles.default: stub` in `application.yml`), so nothing changes unless you activate another profile, e.g. `SPRING_PROFILES_ACTIVE=openrouter ./gradlew bootRun`. Any profile other than `stub` activates the real `@Profile("!stub")` beans (`OpenRouterLlmClient`, `LlmShotTypeClassifier`, `LlmDamageAnalyzer`, `LlmVehicleIdentifierReader`, `LlmDocumentClassifier`, `LlmFieldExtractor`) instead of the deterministic stubs, with no other code changes needed (`ImageStage`/`DocumentStage` only depend on the interfaces).
+- Configure via env vars (see `.env.example`): `OPENROUTER_API_KEY` (required to actually call the API), `OPENROUTER_BASE_URL` (default `https://openrouter.ai/api/v1`), `OPENROUTER_MODELS` (comma-separated fallback list, e.g. `google/gemini-2.0-flash-001,openai/gpt-4o-mini` — tried in order, each with its own retries), `CLAIMS_AI_EXTERNAL_ENABLED` (default `true`; set `false` to hard-disable any outbound call, e.g. for an air-gapped/offline demo). All settings live under `claims.ai.*` in `application.yml` (timeouts, max attempts, backoff, max tokens, temperature, max input chars, max image dimension).
+- **Portkey gateway (optional)**: set `CLAIMS_AI_GATEWAY=portkey` and `PORTKEY_API_KEY`. Claims uses `PORTKEY_CONFIG_ID` by default; set `CLAIMS_AI_PORTKEY_CONFIG_ID` to a different config ID, or set it to an empty value to send no config header and route directly using `@integration/model` entries in `OPENROUTER_MODELS`. This is independent of `AI_GATEWAY_PROVIDER` and the customer-search gateway. A Portkey config can override the requested model, so its targets must support image input and JSON responses for claims. If `OPENROUTER_MODELS` is unset, `PORTKEY_MODEL` supplies the model. `OPENROUTER_BASE_URL` can stay unset; it defaults to `https://api.portkey.ai/v1` for Portkey. Check Portkey Logs for the actual model and provider errors. Free models can be unavailable or rate-limited.
+- Every AI call sends strict-JSON prompts (versioned templates under `src/main/resources/prompts/*.v1.txt`), parses the reply with Jackson, and validates it; on a bad/invalid reply it retries **once** with a "fix your JSON" message, and if that still fails the item is marked `NEEDS_REVIEW` with a `review_task` — the pipeline never crashes on a bad AI response.
+- For models that consume the output budget on reasoning before producing JSON, set `CLAIMS_AI_REASONING_ENABLED=false` if the provider supports disabling reasoning. Leave it unset to preserve the provider default; some models require reasoning. `CLAIMS_AI_MAX_TOKENS` controls the combined output budget (default 2000). A `finish_reason` of `length` fails the current model explicitly and tries the next configured model; it does not accept a truncated response.
+- Images are downscaled and re-encoded as JPEG before being sent as a base64 data URL (this also strips EXIF/GPS metadata); filenames are never sent. Document text is wrapped in `<document>` tags and the system prompt tells the model to treat it as untrusted data, not instructions (basic prompt-injection mitigation).
+- Transport-level resilience: retries with exponential backoff on 408/429/5xx/IO errors; immediate fail (no retry/fallback) on 401/403 (bad API key); falls through the configured model list if one model's retries are exhausted.
+- Each AI call still writes a `processing_run` row (stage, provider, actual model used, prompt version, usage: calls/prompt tokens/completion tokens/latency, and any error) — unchanged observability contract from Phases 3–4, now populated with real token usage.
+- Repair cost is **never** produced by the LLM: `LookupTableCostEstimator` (`ai` package) is a separate deterministic lookup table (part × severity × damage type, ±15% range) used later by report generation (Phase 6); prompts explicitly instruct the model never to mention cost.
+- Verify: `./gradlew test --tests 'com.anupam.claimsai.*'` (73 tests, incl. `OpenRouterLlmClientTest` against a local fake HTTP server, `LlmComponentsTest`, `JsonResponseParserTest`, `LookupTableCostEstimatorTest`). No real API key is needed to run the tests or to boot the app in either profile — the key is only required when an AI call is actually made.
+
+
+### Phase 6: claim finalization, review APIs, report approval, outbox worker
+
+- **Claim finalization**: once every queued file on a claim reaches `PROCESSED`/`REJECTED`/`NEEDS_REVIEW` (or a configurable timeout elapses, `claims.report.sweep-interval-seconds`, default 60s — a `@Scheduled` `ClaimFinalizationSweep` also catches stuck claims), `ReportGenerationService` runs automatically: `FraudRuleEngine` fraud rules (duplicate image hash, EXIF date/GPS vs. loss date/location, pre-existing-damage suspicion), `ConsistencyChecker` (claim description vs. findings vs. document fields), `LookupTableCostEstimator` for a cost range, and a versioned `claim_report` is written (`DRAFT`→`PENDING_REVIEW`; any prior version becomes `SUPERSEDED`). A `REPORT_APPROVAL` review_task is created unless one is already open for that claim.
+- **Review APIs** (adjuster corrections): `POST /api/v1/findings/{id}/review` and `POST /api/v1/fields/{id}/review` take `{"action":"CONFIRM|CORRECT|REJECT","adjusterId":"...","correctedValue":{...},"comment":"..."}`, update the finding/field review status, and write an `adjuster_feedback` row tied to the claim's current report (a report must exist — i.e. the claim must have finished finalizing — before you can review). Note: the DDL's `FieldReviewStatus` has no `REJECTED` value, so `REJECT` on a field only records feedback and leaves the field's status unchanged.
+- **Review tasks**: `GET /api/v1/review-tasks?status=OPEN` (paginated) and `POST /api/v1/review-tasks/{id}/complete` (optional `{"assignedTo":"..."}` body) to close out any review task (including `REPORT_APPROVAL`).
+- **Report approval**: `POST /api/v1/reports/{id}/approve` moves a `PENDING_REVIEW` report to `APPROVED`, completes its `REPORT_APPROVAL` task, transitions the claim to `REPORT_READY`, and writes an `outbox_event` in the same transaction with `idempotency_key = claimId + ":v" + version` (safe to call twice — the second call is a no-op returning the same report). `GET /api/v1/reports/{id}` and `GET /api/v1/claims/{id}/reports` list report history.
+- **New read endpoints**: `GET /api/v1/claims/{id}/findings`, `/documents` (with nested extracted fields), `/fraud-signals`, `/timeline` (the claim's full `processing_run` history, oldest first).
+- **Outbox worker**: a `@Scheduled` `OutboxWorker` (`claims.outbox.*`: `poll-interval-ms` default 5000, `batch-size` default 20, `max-attempts` default 5, `backoff-millis` default 2000, doubled per attempt) picks up `PENDING` events, calls `ClaimSystemClient` (default `MockClaimSystemClient`; set `CLAIMS_CLAIM_SYSTEM_URL` to switch to the real `RestClaimSystemClient`), and on success sets `claim.external_claim_id` + statuses to `SENT_TO_CLAIM_SYSTEM`/`SENT`. On failure it increments `attempts`/`last_error` and retries with backoff; after `max-attempts` the event is marked `FAILED` permanently.
+- Verify: `./gradlew test --tests 'com.anupam.claimsai.*'` (108 tests total, 35 new: `FraudRuleEngineTest`, `ReportGenerationServiceTest`, `OutboxWorkerTest`, `ReviewServiceTest`, `ReportServiceTest`, plus new/updated MockMvc tests in `ClaimControllerTest`, `ReportControllerTest`, `ReviewTaskControllerTest`).

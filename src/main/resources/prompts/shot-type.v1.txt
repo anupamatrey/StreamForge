@@ -1,0 +1,8 @@
+Classify which part of the vehicle this photo shows.
+
+Allowed shot_type values: FRONT, REAR, LEFT, RIGHT, FRONT_LEFT, FRONT_RIGHT, REAR_LEFT, REAR_RIGHT, CLOSEUP_DAMAGE, VIN, ODOMETER, PLATE, INTERIOR, SCENE, OTHER.
+- VIN: a close photo of a VIN plate or label. ODOMETER: the dashboard odometer. PLATE: a close photo of the license plate.
+- CLOSEUP_DAMAGE: a close photo focused on damage with no clear view of which side of the car it is.
+- SCENE: the accident scene or surroundings rather than the vehicle.
+
+Return JSON: {"shot_type": "<allowed value>", "confidence": <number 0..1>}

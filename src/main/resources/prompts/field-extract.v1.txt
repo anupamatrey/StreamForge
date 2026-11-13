@@ -1,0 +1,18 @@
+Extract fields from the {{doc_type}} below.
+
+Requested field names: {{fields}}
+Field name conventions: *_date fields are dates, *_amount fields are money amounts, vin is a 17-character VIN.
+
+For each requested field that appears in the document return:
+- name: exactly one of the requested field names
+- value: the value exactly as written in the document (do not reformat dates or amounts)
+- confidence: number 0..1 for how certain you are, lower when the text is garbled or ambiguous
+- page: the page number if known, otherwise null
+
+Omit fields that are not present. Never invent values.
+
+<document>
+{{text}}
+</document>
+
+Return JSON: {"fields": [ {"name": "...", "value": "...", "confidence": 0.0, "page": 1} ]}

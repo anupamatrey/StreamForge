@@ -1,0 +1,13 @@
+Write a concise, adjuster-readable narrative summary for the auto insurance claim below. Use a neutral,
+factual tone suitable for a claim file. Do not invent any repair cost figures - use only the cost range given.
+
+Claim number: {{claim_number}}
+Loss description: {{loss_description}}
+Vehicle: {{vehicle_summary}}
+Damage findings: {{damage_summary}}
+Fraud signals: {{fraud_signals}}
+Consistency issues: {{consistency_issues}}
+Estimated cost range: {{cost_range}}
+Total loss likely: {{total_loss_likely}}
+
+Return JSON: {"narrative": "<2-4 sentence summary>"}

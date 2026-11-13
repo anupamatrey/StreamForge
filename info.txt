@@ -1,0 +1,4 @@
+Step	        Model	                                              Notes
+Labeling	    google/gemma-4-31b-it:free	                          Google AI Studio serves it, with a 262K context. It takes images and is the most consistently listed free vision model.
+Damage analysis	nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free	  Still on the October 5 list, and it handles images.
+Backup	        google/gemma-4-26b-a4b-it:free	                      Same family, lighter. The context is limited to 131K by the provider, which is plenty for single images.
