@@ -29,7 +29,7 @@ import static io.qdrant.client.QueryFactory.nearest;
 
 public class QdrantService {
     private static final Logger LOG = LoggerFactory.getLogger(QdrantService.class);
-    private static final String ITEMS_COLLECTION = "policy";
+    static final String ITEMS_COLLECTION = "policy";
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(120);
     private static final int RRF_K = 60;
     private final Path configPath;
@@ -138,7 +138,18 @@ public class QdrantService {
                 .toList();
     }
 
-    private static RetrievedChunk toRetrievedChunk(ScoredPoint point, double score) {
+    /**
+     * Hybrid retrieval fused by Qdrant itself (see {@link QdrantNativeHybridSearch}). Same output shape as
+     * {@link #retrieve}, so callers can switch between the two with {@code qdrant.hybrid-mode}.
+     */
+    public List<RetrievedChunk> retrieveNative(QdrantClient client, String queryText, int limit)
+            throws ExecutionException, InterruptedException {
+        return QdrantNativeHybridSearch.search(client, queryText, limit, denseScoreThreshold).stream()
+                .map(point -> toRetrievedChunk(point, point.getScore()))
+                .toList();
+    }
+
+    static RetrievedChunk toRetrievedChunk(ScoredPoint point, double score) {
         Map<String, Value> payload = point.getPayloadMap();
         String text = stringValue(payload.get("description"));
         String filename = stringValue(payload.get("source"));

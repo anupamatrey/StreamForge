@@ -155,4 +155,5 @@ qdrant:
   port: ${QDRANT_PORT:6334}
   tls: ${QDRANT_TLS:true}
   dense-score-threshold: ${QDRANT_DENSE_SCORE_THRESHOLD:0.4}
+  hybrid-mode: ${QDRANT_HYBRID_MODE:client}
   api-key: ${QDRANT_API_KEY:}
