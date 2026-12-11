@@ -1,6 +1,7 @@
 package com.anupam.rag.config;
 
 import com.anupam.claimsai.ai.llm.LlmClient;
+import com.anupam.claimsai.ai.llm.ToolBridge;
 import com.anupam.rag.QdrantService;
 import com.anupam.rag.RagAnswerEngine;
 import io.qdrant.client.QdrantClient;
@@ -24,8 +25,10 @@ public class QdrantConfig {
     RagAnswerEngine ragAnswerEngine(QdrantService service,
                                     QdrantClient client,
                                     ObjectProvider<LlmClient> llm,
+                                    ObjectProvider<ToolBridge> tools,
                                     @Value("${qdrant.hybrid-mode:client}") String hybridMode) {
-        return new RagAnswerEngine(retriever(service, client, hybridMode), llm.getIfAvailable());
+        return new RagAnswerEngine(retriever(service, client, hybridMode), llm.getIfAvailable(),
+                tools.getIfAvailable(() -> ToolBridge.NONE));
     }
 
     /**

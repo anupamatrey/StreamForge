@@ -47,6 +47,11 @@ public class OpenRouterLlmClient implements LlmClient {
 
     @Override
     public LlmResponse chat(List<LlmMessage> messages) {
+        return chat(messages, List.of());
+    }
+
+    @Override
+    public LlmResponse chat(List<LlmMessage> messages, List<ToolSpec> tools, ToolChoice toolChoice) {
         if (!props.externalEnabled()) {
             throw new AiException("Sending data to external AI providers is disabled (claims.ai.external-enabled)");
         }
@@ -61,7 +66,7 @@ public class OpenRouterLlmClient implements LlmClient {
         AiException last = null;
         for (String model : props.models()) {
             try {
-                return callWithRetries(model, messages);
+                return callWithRetries(model, messages, tools, toolChoice);
             } catch (FatalAiException e) {
                 throw e;
             } catch (AiException e) {
@@ -72,14 +77,15 @@ public class OpenRouterLlmClient implements LlmClient {
         throw new AiException("All configured models failed: " + last.getMessage());
     }
 
-    private LlmResponse callWithRetries(String model, List<LlmMessage> messages) {
+    private LlmResponse callWithRetries(String model, List<LlmMessage> messages, List<ToolSpec> tools,
+                                        ToolChoice toolChoice) {
         AiException last = null;
         for (int attempt = 0; attempt < props.maxAttempts(); attempt++) {
             if (attempt > 0) {
                 sleep(props.backoffMillis() * (1L << (attempt - 1)));
             }
             try {
-                return callOnce(model, messages);
+                return callOnce(model, messages, tools, toolChoice);
             } catch (RetryableAiException e) {
                 last = e;
             }
@@ -87,7 +93,8 @@ public class OpenRouterLlmClient implements LlmClient {
         throw last == null ? new AiException("Model call failed") : last;
     }
 
-    private LlmResponse callOnce(String model, List<LlmMessage> messages) {
+    private LlmResponse callOnce(String model, List<LlmMessage> messages, List<ToolSpec> tools,
+                                 ToolChoice toolChoice) {
         HttpRequest.Builder builder = HttpRequest
                 .newBuilder(URI.create(props.baseUrl().replaceAll("/+$", "") + "/chat/completions"))
                 .timeout(Duration.ofSeconds(props.requestTimeoutSeconds()))
@@ -101,7 +108,7 @@ public class OpenRouterLlmClient implements LlmClient {
         } else {
             builder.header("Authorization", "Bearer " + props.apiKey());
         }
-        HttpRequest request = builder.POST(HttpRequest.BodyPublishers.ofString(body(model, messages))).build();
+        HttpRequest request = builder.POST(HttpRequest.BodyPublishers.ofString(body(model, messages, tools, toolChoice))).build();
         HttpResponse<String> response;
         try {
             response = http.send(request, HttpResponse.BodyHandlers.ofString());
@@ -124,9 +131,26 @@ public class OpenRouterLlmClient implements LlmClient {
         return parse(response.body());
     }
 
-    private String body(String model, List<LlmMessage> messages) {
+    private String body(String model, List<LlmMessage> messages, List<ToolSpec> tools, ToolChoice toolChoice) {
         List<Map<String, Object>> wire = new ArrayList<>();
         for (LlmMessage m : messages) {
+            if ("tool".equals(m.role())) {
+                wire.add(Map.of("role", "tool", "tool_call_id", m.toolCallId(), "content", m.text()));
+                continue;
+            }
+            if (!m.toolCalls().isEmpty()) {
+                List<Map<String, Object>> calls = new ArrayList<>();
+                for (ToolCall c : m.toolCalls()) {
+                    calls.add(Map.of("id", c.id(), "type", "function",
+                            "function", Map.of("name", c.name(), "arguments", c.argumentsJson())));
+                }
+                Map<String, Object> turn = new LinkedHashMap<>();
+                turn.put("role", "assistant");
+                turn.put("content", m.text() == null ? "" : m.text());
+                turn.put("tool_calls", calls);
+                wire.add(turn);
+                continue;
+            }
             if (m.imageDataUrls().isEmpty()) {
                 wire.add(Map.of("role", m.role(), "content", m.text()));
                 continue;
@@ -143,7 +167,18 @@ public class OpenRouterLlmClient implements LlmClient {
         request.put("messages", wire);
         request.put("max_tokens", props.maxTokens());
         request.put("temperature", props.temperature());
-        request.put("response_format", Map.of("type", "json_object"));
+        if (tools.isEmpty()) {
+            request.put("response_format", Map.of("type", "json_object"));
+        } else {
+            List<Map<String, Object>> wireTools = new ArrayList<>();
+            for (ToolSpec t : tools) {
+                wireTools.add(Map.of("type", "function",
+                        "function", Map.of("name", t.name(), "description", t.description(),
+                                "parameters", mapper.convertValue(t.parameters(), Map.class))));
+            }
+            request.put("tools", wireTools);
+            request.put("tool_choice", toolChoice.wire());
+        }
         if (props.reasoningEnabled() != null) {
             request.put("reasoning", Map.of("enabled", props.reasoningEnabled()));
         }
@@ -161,13 +196,32 @@ public class OpenRouterLlmClient implements LlmClient {
         if ("length".equals(choice.path("finish_reason").asString())) {
             throw new AiException("Model response exceeded the output token limit; adjust max-tokens or reasoning");
         }
-        JsonNode content = choice.path("message").path("content");
+        JsonNode message = choice.path("message");
+        JsonNode usage = root.path("usage");
+        String model = root.path("model").asString("");
+        int promptTokens = usage.path("prompt_tokens").asInt(0);
+        int completionTokens = usage.path("completion_tokens").asInt(0);
+
+        List<ToolCall> toolCalls = new ArrayList<>();
+        for (JsonNode call : message.path("tool_calls")) {
+            JsonNode fn = call.path("function");
+            String name = fn.path("name").asString("");
+            if (name.isBlank()) {
+                continue;
+            }
+            String args = fn.path("arguments").isString() ? fn.path("arguments").asString() : "{}";
+            toolCalls.add(new ToolCall(call.path("id").asString(""), name, args.isBlank() ? "{}" : args));
+        }
+        if (!toolCalls.isEmpty()) {
+            String text = message.path("content").isString() ? message.path("content").asString() : "";
+            return new LlmResponse(text, model, promptTokens, completionTokens, toolCalls);
+        }
+
+        JsonNode content = message.path("content");
         if (!content.isString() || content.asString().isBlank()) {
             throw new RetryableAiException("Model returned an empty reply");
         }
-        JsonNode usage = root.path("usage");
-        return new LlmResponse(content.asString(), root.path("model").asString(""),
-                usage.path("prompt_tokens").asInt(0), usage.path("completion_tokens").asInt(0));
+        return new LlmResponse(content.asString(), model, promptTokens, completionTokens);
     }
 
     private static void sleep(long millis) {

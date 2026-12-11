@@ -1,7 +1,7 @@
 spring:
   profiles:
-    # Stub AI is the default until the OpenRouter implementation lands; set SPRING_PROFILES_ACTIVE to override.
-    default: stub
+    # OpenRouter (via LiteLLM) is the default; set SPRING_PROFILES_ACTIVE=stub to use the stub AI.
+    default: openrouter
   config:
     # Loads .env from the working directory (project root); real env vars still take precedence.
     import: optional:file:./.env[.properties]
@@ -105,7 +105,8 @@ claims:
     gateway: ${CLAIMS_AI_GATEWAY:openrouter}
     # Left blank, defaults to the right URL for the chosen gateway (openrouter.ai or api.portkey.ai).
     base-url: ${OPENROUTER_BASE_URL:}
-    api-key: ${OPENROUTER_API_KEY:}
+    # Requests go to LiteLLM, which checks LITELLM_MASTER_KEY; OPENROUTER_API_KEY is only LiteLLM's upstream key.
+    api-key: ${LITELLM_MASTER_KEY:${OPENROUTER_API_KEY:}}
     # Only used when gateway=portkey.
     portkey-api-key: ${PORTKEY_API_KEY:}
     # Override the shared Portkey config for claims; leave empty to route directly using @integration/model.

@@ -30,6 +30,7 @@ import static io.qdrant.client.QueryFactory.nearest;
 public class QdrantService {
     private static final Logger LOG = LoggerFactory.getLogger(QdrantService.class);
     static final String ITEMS_COLLECTION = "policy";
+    private static final String SOURCE_FIELD = "source";
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(120);
     private static final int RRF_K = 60;
     private final Path configPath;
@@ -213,6 +214,16 @@ public class QdrantService {
             }
         } else if (index.getDataType() != PayloadSchemaType.Bool) {
             throw new IllegalStateException("The is_vegetarian payload index must have boolean type");
+        }
+
+        // Required for filtering delete by document source; Qdrant rejects filters on unindexed fields.
+        if (!info.getPayloadSchemaMap().containsKey(SOURCE_FIELD)) {
+            LOG.info("Creating payload index for {}", SOURCE_FIELD);
+            if (client.createPayloadIndexAsync(ITEMS_COLLECTION, SOURCE_FIELD,
+                    PayloadSchemaType.Keyword, null, true, null, REQUEST_TIMEOUT).get().getStatus()
+                    != UpdateStatus.Completed) {
+                throw new IllegalStateException("Qdrant did not create the source payload index");
+            }
         }
     }
 
