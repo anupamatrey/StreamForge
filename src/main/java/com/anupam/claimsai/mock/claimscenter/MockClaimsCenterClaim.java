@@ -92,6 +92,8 @@ public class MockClaimsCenterClaim {
     @Column(precision = 12, scale = 2)
     private BigDecimal settlementAmount;
 
+    @JdbcTypeCode(SqlTypes.CHAR)
+    @Column(length = 3, columnDefinition = "char(3)")
     private String settlementCurrency;
     private String settlementAdjusterId;
 

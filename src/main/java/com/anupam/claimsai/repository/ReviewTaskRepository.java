@@ -20,4 +20,6 @@ public interface ReviewTaskRepository extends JpaRepository<ReviewTask, UUID> {
                                                           ReviewTaskStatus status);
 
     List<ReviewTask> findByFileIdAndStatusNot(UUID fileId, ReviewTaskStatus status);
+
+    List<ReviewTask> findByClaimId(UUID claimId);
 }

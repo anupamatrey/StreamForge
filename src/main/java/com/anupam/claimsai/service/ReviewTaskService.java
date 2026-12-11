@@ -33,6 +33,16 @@ public class ReviewTaskService {
         return tasks.existsByClaimIdAndTaskTypeAndStatusNot(claimId, type, ReviewTaskStatus.DONE);
     }
 
+    /** Creates a RECONCILIATION task unless one is already open for the claim. Returns true when created. */
+    @Transactional
+    public boolean flagForReconciliation(UUID claimId, String reason) {
+        if (hasOpenTask(claimId, ReviewTaskType.RECONCILIATION)) {
+            return false;
+        }
+        create(claimId, null, ReviewTaskType.RECONCILIATION, reason);
+        return true;
+    }
+
     @Transactional
     public void completePreviousTechnicalFailures(UUID fileId) {
         tasks.findByFileIdAndStatusNot(fileId, ReviewTaskStatus.DONE).stream()

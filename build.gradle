@@ -19,6 +19,7 @@ repositories {
 }
 
 dependencies {
+    implementation("io.qdrant:client:+")
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
     compileOnly 'org.projectlombok:lombok'
     implementation 'com.drewnoakes:metadata-extractor:2.19.0'

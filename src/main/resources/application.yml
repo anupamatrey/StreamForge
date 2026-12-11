@@ -149,3 +149,10 @@ claims:
     backoff-millis: 2000
     # Leave empty to use the mock claim system client (logs only, always succeeds).
     claim-system-url: ${CLAIMS_SYSTEM_URL:}
+
+qdrant:
+  host: ${QDRANT_HOST:4f343e40-4a87-46f6-b0e9-c344afe20705.us-east-1-1.aws.cloud.qdrant.io}
+  port: ${QDRANT_PORT:6334}
+  tls: ${QDRANT_TLS:true}
+  dense-score-threshold: ${QDRANT_DENSE_SCORE_THRESHOLD:0.4}
+  api-key: ${QDRANT_API_KEY:}
